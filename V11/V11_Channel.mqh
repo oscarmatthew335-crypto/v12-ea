@@ -101,6 +101,8 @@ struct V11_SeriesData
 struct V11_BarSnapshot
 {
    bool   valid;
+   double high_px;
+   double low_px;
    double close_px;
    double mean_line;
    double mean_range;
@@ -120,6 +122,8 @@ struct V11_BarSnapshot
    void Reset()
    {
       valid        = false;
+      high_px      = 0.0;
+      low_px       = 0.0;
       close_px     = 0.0;
       mean_line    = EMPTY_VALUE;
       mean_range   = EMPTY_VALUE;
@@ -398,8 +402,8 @@ double V11_CalcInitialStop(int dir, int b, const double &high[], const double &l
 //+------------------------------------------------------------------+
 //| Helper: build bar snapshot from incremental state                |
 //+------------------------------------------------------------------+
-void V11_FillSnapshotFromInc(const double close_px, const V11_Params &p,
-                             const V11_IncrementalState &inc, V11_BarSnapshot &snap)
+void V11_FillSnapshotFromInc(const double high_px, const double low_px, const double close_px,
+                             const V11_Params &p, const V11_IncrementalState &inc, V11_BarSnapshot &snap)
 {
    snap.Reset();
    if(!inc.initialized)
@@ -439,6 +443,8 @@ void V11_FillSnapshotFromInc(const double close_px, const V11_Params &p,
    double band_out = mr * V11_PI * p.mult_out;
 
    snap.valid        = true;
+   snap.high_px      = high_px;
+   snap.low_px       = low_px;
    snap.close_px     = close_px;
    snap.mean_line    = ml;
    snap.mean_range   = mr;
@@ -498,7 +504,7 @@ bool V11_InitIncremental(const double &high[], const double &low[], const double
    }
 
    inc.initialized = true;
-   V11_FillSnapshotFromInc(close[0], p, inc, latest_snap);
+   V11_FillSnapshotFromInc(high[0], low[0], close[0], p, inc, latest_snap);
    return latest_snap.valid;
 }
 
@@ -556,7 +562,7 @@ bool V11_StepIncremental(const double &high[], const double &low[], const double
    inc.touch_low_bar[0]  = (low[0]  <= lo_out_0);
    inc.touch_high_bar[0] = (high[0] >= up_out_0);
 
-   V11_FillSnapshotFromInc(close[0], p, inc, snap);
+   V11_FillSnapshotFromInc(high[0], low[0], close[0], p, inc, snap);
    return snap.valid;
 }
 

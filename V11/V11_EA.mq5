@@ -13,8 +13,9 @@
 //| Strategy & Backtest Inputs                                       |
 //+------------------------------------------------------------------+
 input group "Backtest Modes"
-input ENUM_V11_EXIT_MODE exit_mode = EXIT_INNER_FULL; // Exit mode (A: Inner full, B: Half+BE, C: BE only)
-input ENUM_V11_STOP_MODE stop_mode = STOP_ATR;        // Stop mode (S1: ATR, S2: Beyond band)
+input ENUM_V11_EXIT_MODE exit_mode       = EXIT_INNER_FULL; // Exit mode (A: Inner full, B: Half+BE, C: BE only)
+input ENUM_V11_STOP_MODE stop_mode       = STOP_ATR;        // Stop mode (S1: ATR, S2: Beyond band)
+input bool               lock_after_loss = true;            // Block same-dir re-entry after full stop until mean touch
 
 input group "TVR V11 Channel & Trigger (live TVR_MASTER_ENGINE settings)"
 input int           mrc_len   = 200;    // Lookback
@@ -117,7 +118,10 @@ bool                 g_tp_sync_needed     = false;
 bool                 g_tp_fallback_active = false;
 
 V11_TradeRecord      g_trades[];
-int                  g_trade_count = 0;
+int                  g_trade_count    = 0;
+bool                 g_lock_long      = false;
+bool                 g_lock_short     = false;
+int                  g_locked_signals = 0;
 
 const int            V11_INIT_BARS = 3500;
 
@@ -466,6 +470,13 @@ void FinalizeClosedTrade(const string explicit_reason)
    g_trades[idx].partial_px    = g_partial_px;
    g_trade_count++;
 
+   // Arm directional re-entry lock on a full initial-stop loss (not breakeven / partial inner hit)
+   if(reason_str == "stop" && !g_be_active && !g_inner_hit)
+   {
+      if(g_trade_dir > 0)      g_lock_long  = true;
+      else if(g_trade_dir < 0) g_lock_short = true;
+   }
+
    ClearActiveTradeState();
 }
 
@@ -699,16 +710,19 @@ int OnInit()
    ConfigureFillingMode();
    ClearActiveTradeState();
    ArrayResize(g_trades, 0);
-   g_trade_count = 0;
-   g_pend_dir    = 0;
+   g_trade_count    = 0;
+   g_pend_dir       = 0;
+   g_lock_long      = false;
+   g_lock_short     = false;
+   g_locked_signals = 0;
 
    V11_BarSnapshot init_snap;
    if(!InitIndicatorsFromHistory(init_snap))
       return INIT_FAILED;
 
    g_last_bar_time = iTime(_Symbol, PERIOD_H1, 0);
-   PrintFormat("V11_EA: Started on %s H1 | Mode=%s/%s | Lot=%.2f | ExtraCommRT=$%.2f/lot",
-               _Symbol, ExitModeCode(), StopModeCode(), fixed_lot, extra_comm_per_lot_rt);
+   PrintFormat("V11_EA: Started on %s H1 | Mode=%s/%s | Lock=%s | Lot=%.2f | ExtraCommRT=$%.2f/lot",
+               _Symbol, ExitModeCode(), StopModeCode(), (lock_after_loss ? "ON" : "OFF"), fixed_lot, extra_comm_per_lot_rt);
    return INIT_SUCCEEDED;
 }
 
@@ -838,6 +852,13 @@ void OnTick()
 
       g_last_bar_time = cur_bar_time;
 
+      // Clear directional re-entry locks whenever a closed bar touches mean_line
+      if(snap.valid && snap.low_px <= snap.mean_line && snap.mean_line <= snap.high_px)
+      {
+         g_lock_long  = false;
+         g_lock_short = false;
+      }
+
       if(g_trade_active)
       {
          g_bars_held++;
@@ -849,6 +870,21 @@ void OnTick()
       {
          bool go_long  = (snap.raw_dir == 1)  && (snap.close_px < snap.lo_inner);
          bool go_short = (snap.raw_dir == -1) && (snap.close_px > snap.up_inner);
+
+         if(lock_after_loss)
+         {
+            if(go_long && g_lock_long)
+            {
+               g_locked_signals++;
+               go_long = false;
+            }
+            if(go_short && g_lock_short)
+            {
+               g_locked_signals++;
+               go_short = false;
+            }
+         }
+
          if(go_long || go_short)
          {
             int dir = go_long ? 1 : -1;
@@ -956,7 +992,8 @@ void OnDeinit(const int reason)
 
    string fname = out_csv_name;
    if(fname == "")
-      fname = StringFormat("V11_%s_%s_%s.csv", _Symbol, ExitModeCode(), StopModeCode());
+      fname = StringFormat("V11_%s_%s_%s%s.csv", _Symbol, ExitModeCode(), StopModeCode(),
+                           (lock_after_loss ? "_LOCK" : ""));
 
    int fh = FileOpen(fname, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON);
    if(fh == INVALID_HANDLE)
@@ -986,7 +1023,18 @@ void OnDeinit(const int reason)
    }
    FileClose(fh);
 
-   PrintFormat("V11_EA: Exported %d trades to Common\\Files\\%s (TotalR=%.2f)",
-               g_trade_count, fname, total_r);
+   string mname = fname + ".meta";
+   int mfh = FileOpen(mname, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON);
+   if(mfh != INVALID_HANDLE)
+   {
+      FileWriteString(mfh, "symbol,exit_mode,stop_mode,lock_after_loss,trades,locked_signals,total_r\r\n");
+      FileWriteString(mfh, StringFormat("%s,%s,%s,%s,%d,%d,%.4f\r\n",
+         _Symbol, ExitModeCode(), StopModeCode(), (lock_after_loss ? "true" : "false"),
+         g_trade_count, g_locked_signals, total_r));
+      FileClose(mfh);
+   }
+
+   PrintFormat("V11_EA: Exported %d trades to Common\\Files\\%s (Lock=%s | LockedSignals=%d | TotalR=%.2f)",
+               g_trade_count, fname, (lock_after_loss ? "ON" : "OFF"), g_locked_signals, total_r);
 }
 //+------------------------------------------------------------------+
